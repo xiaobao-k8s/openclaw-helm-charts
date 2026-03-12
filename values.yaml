@@ -1,0 +1,79 @@
+replicaCount: 1
+
+image:
+  repository: registry.ao/openclaw/openclaw
+  pullPolicy: IfNotPresent
+  tag: "local"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+securityContext: {}
+
+service:
+  type: NodePort
+  port: 18789
+  bridgePort: 18790
+  nodePorts:
+    http: null
+    bridge: null
+
+resources:
+  requests:
+    cpu: 1000m
+    memory: 2048Mi
+  limits:
+    cpu: "6"
+    memory: 12Gi
+
+persistence:
+  enabled: true
+  accessMode: ReadWriteOnce
+  size: 20Gi
+  storageClass: "openclaw"
+
+config:
+  allowedOrigins: []
+  enableChatCompletions: true
+  controlUiDangerouslyAllowHostHeaderOriginFallback: true
+  tls:
+    enabled: true
+    generateSelfSigned: true
+    certPath: "/home/node/.openclaw/gateway/tls/gateway-cert.pem"
+    keyPath: "/home/node/.openclaw/gateway/tls/gateway-key.pem"
+
+ingress:
+  enabled: false
+  className: ""
+  hosts:
+    - host: openclaw.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+plugins:
+  feishu:
+    maskBuiltIn: true
+
+env: {}
+
+secrets:
+  openclawGatewayToken: ""
+  openclawAllowInsecurePrivateWs: ""
+  claudeAiSessionKey: ""
+  claudeWebSessionKey: ""
+  claudeWebCookie: ""

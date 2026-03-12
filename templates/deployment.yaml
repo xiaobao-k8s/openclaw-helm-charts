@@ -1,0 +1,201 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "openclaw.fullname" . }}
+  labels:
+    {{- include "openclaw.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "openclaw.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "openclaw.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "openclaw.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        - name: config-bootstrap
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - sh
+            - -lc
+            - |
+              set -eu
+              if [ -f /opt/openclaw-config/openclaw.json ] && [ ! -f /home/node/.openclaw/openclaw.json ]; then
+                mkdir -p /home/node/.openclaw
+                cp /opt/openclaw-config/openclaw.json /home/node/.openclaw/openclaw.json
+                chown -R 1000:1000 /home/node/.openclaw || true
+              fi
+              if [ -f /opt/openclaw-config/mpm-catalog.json ]; then
+                mkdir -p /home/node/.openclaw/mpm
+                if [ ! -f /home/node/.openclaw/mpm/catalog.json ]; then
+                  cp /opt/openclaw-config/mpm-catalog.json /home/node/.openclaw/mpm/catalog.json
+                  chown -R 1000:1000 /home/node/.openclaw/mpm || true
+                fi
+              fi
+          volumeMounts:
+            - name: config
+              mountPath: /opt/openclaw-config
+            - name: data
+              mountPath: /home/node/.openclaw
+        {{- if and (default true .Values.config.tls.enabled) (default true .Values.config.tls.generateSelfSigned) }}
+        - name: gateway-tls
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - sh
+            - -lc
+            - |
+              set -eu
+              CERT="/home/node/.openclaw/gateway/tls/gateway-cert.pem"
+              KEY="/home/node/.openclaw/gateway/tls/gateway-key.pem"
+              mkdir -p "$(dirname "$CERT")"
+              if [ ! -s "$CERT" ] || [ ! -s "$KEY" ]; then
+                openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
+                  -keyout "$KEY" \
+                  -out "$CERT" \
+                  -subj "/CN=127.0.0.1" \
+                  -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+                chmod 600 "$KEY" || true
+              fi
+          volumeMounts:
+            - name: data
+              mountPath: /home/node/.openclaw
+        {{- end }}
+      containers:
+        - name: gateway
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /usr/local/bin/node
+            - openclaw.mjs
+            - gateway
+            - --bind
+            - "lan"
+            - --port
+            - {{ .Values.service.port | quote }}
+            - --allow-unconfigured
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+            - name: bridge
+              containerPort: {{ .Values.service.bridgePort }}
+              protocol: TCP
+          env:
+            - name: OPENCLAW_CONFIG_PATH
+              value: /home/node/.openclaw/openclaw.json
+            {{- if (default true .Values.config.tls.enabled) }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /home/node/.openclaw/gateway/tls/gateway-cert.pem
+            {{- end }}
+            - name: HOME
+              value: /home/node
+            - name: TERM
+              value: xterm-256color
+            - name: OPENCLAW_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "openclaw.fullname" . }}
+                  key: openclaw-gateway-token
+            {{- if .Values.secrets.openclawAllowInsecurePrivateWs }}
+            - name: OPENCLAW_ALLOW_INSECURE_PRIVATE_WS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "openclaw.fullname" . }}
+                  key: openclaw-allow-insecure-private-ws
+            {{- end }}
+            {{- if .Values.secrets.claudeAiSessionKey }}
+            - name: CLAUDE_AI_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "openclaw.fullname" . }}
+                  key: claude-ai-session-key
+            {{- end }}
+            {{- if .Values.secrets.claudeWebSessionKey }}
+            - name: CLAUDE_WEB_SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "openclaw.fullname" . }}
+                  key: claude-web-session-key
+            {{- end }}
+            {{- if .Values.secrets.claudeWebCookie }}
+            - name: CLAUDE_WEB_COOKIE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "openclaw.fullname" . }}
+                  key: claude-web-cookie
+            {{- end }}
+            {{- range $key, $value := .Values.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /home/node/.openclaw
+            - name: workspace
+              mountPath: /home/node/.openclaw/workspace
+            {{- if .Values.plugins.feishu.maskBuiltIn }}
+            # Mask the built-in Feishu extension shipped in the image
+            - name: feishu-mask
+              mountPath: /app/extensions/feishu
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -lc
+                - {{ ternary (printf "curl -kfsS https://127.0.0.1:%v/healthz >/dev/null" .Values.service.port) (printf "curl -fsS http://127.0.0.1:%v/healthz >/dev/null" .Values.service.port) (default true .Values.config.tls.enabled) | quote }}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -lc
+                - {{ ternary (printf "curl -kfsS https://127.0.0.1:%v/healthz >/dev/null" .Values.service.port) (printf "curl -fsS http://127.0.0.1:%v/healthz >/dev/null" .Values.service.port) (default true .Values.config.tls.enabled) | quote }}
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "openclaw.fullname" . }}-config
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "openclaw.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: workspace
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "openclaw.fullname" . }}-workspace
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.plugins.feishu.maskBuiltIn }}
+        - name: feishu-mask
+          emptyDir: {}
+        {{- end }}

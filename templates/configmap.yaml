@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "openclaw.fullname" . }}-config
+  labels:
+    {{- include "openclaw.labels" . | nindent 4 }}
+data:
+  openclaw.json: |
+    {{ $origins := .Values.config.allowedOrigins | default (list) -}}
+    {{ $dangerousHostHeaderFallback := ternary false (default true .Values.config.controlUiDangerouslyAllowHostHeaderOriginFallback) (gt (len $origins) 0) -}}
+    {{ $chat := dict "enabled" (default false .Values.config.enableChatCompletions) -}}
+    {{ $http := dict "endpoints" (dict "chatCompletions" $chat) -}}
+    {{ $controlUi := dict "enabled" true "allowedOrigins" $origins "dangerouslyAllowHostHeaderOriginFallback" $dangerousHostHeaderFallback -}}
+    {{ $auth := dict "mode" "token" -}}
+    {{ $certPath := default "/home/node/.openclaw/gateway/tls/gateway-cert.pem" .Values.config.tls.certPath -}}
+    {{ $keyPath := default "/home/node/.openclaw/gateway/tls/gateway-key.pem" .Values.config.tls.keyPath -}}
+    {{ $tls := dict "enabled" (default true .Values.config.tls.enabled) "autoGenerate" false "certPath" $certPath "keyPath" $keyPath -}}
+    {{ $gateway := dict "mode" "local" "port" .Values.service.port "bind" "lan" "auth" $auth "controlUi" $controlUi "http" $http "tls" $tls -}}
+    {{ $root := dict "gateway" $gateway -}}
+    {{ toJson $root }}
+  mpm-catalog.json: |
+    {"entries":[{"name":"@openclaw/feishu","openclaw":{"channel":{"id":"feishu","label":"Feishu","selectionLabel":"Feishu (plugin)","docsPath":"/channels/feishu","blurb":"Feishu/Lark channel (plugin)","order":999},"install":{"npmSpec":"@openclaw/feishu"}}}]}
